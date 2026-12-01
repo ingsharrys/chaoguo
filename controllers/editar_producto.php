@@ -36,18 +36,28 @@ if (!is_array($tipos) || !is_array($precios) || count($tipos) !== count($precios
     echo json_encode(['status' => 'error', 'message' => 'Debe enviar al menos una variante con su precio.']); exit;
 }
 
+/* Clave de comparación de variantes IGUAL a como compara MySQL: sin
+   distinguir mayúsculas ni espacios sobrantes. Si PHP compara distinto
+   que MySQL, una variante existente guardada como "Entero " o "entero"
+   no se reconoce, se intenta insertar de nuevo y MySQL la rechaza con
+   "Duplicate entry '2-Entero' for key 'PRIMARY'". */
+function claveVariante($tipo) {
+    return mb_strtolower(trim(preg_replace('/\s+/u', ' ', (string) $tipo)), 'UTF-8');
+}
+
 /* Normalizar variantes: tipo sin espacios sobrantes, precio numérico > 0 */
-$variantes = [];
+$variantes = [];   // clave normalizada => ['tipo' => texto, 'precio' => n]
 foreach ($tipos as $i => $tipo) {
-    $tipo   = trim((string) $tipo);
-    $precio = filter_var($precios[$i], FILTER_VALIDATE_FLOAT);
+    $tipo   = trim(preg_replace('/\s+/u', ' ', (string) $tipo));
+    $precio = filter_var(str_replace([' ', '$'], '', (string) ($precios[$i] ?? '')), FILTER_VALIDATE_FLOAT);
     if ($tipo === '') {
         echo json_encode(['status' => 'error', 'message' => 'Hay una variante sin nombre.']); exit;
     }
     if ($precio === false || $precio <= 0) {
         echo json_encode(['status' => 'error', 'message' => "El precio de la variante \"$tipo\" no es válido."]); exit;
     }
-    $variantes[$tipo] = $precio;   // si el formulario repite un tipo, gana el último
+    // si el formulario repite un tipo (aunque cambie mayúsculas), gana el último
+    $variantes[claveVariante($tipo)] = ['tipo' => $tipo, 'precio' => $precio];
 }
 
 /* ── 2. Subir la imagen nueva (si la hay) antes de tocar la BD ── */
@@ -102,26 +112,34 @@ try {
     if ($imgName !== null) { $params[':img'] = $imgName; }
     $conn->prepare($query)->execute($params);
 
-    /* Variantes existentes en la BD */
+    /* Variantes existentes en la BD, indexadas por la misma clave
+       normalizada. Se guarda el texto EXACTO de la BD para actualizar esa
+       misma fila sin renombrarla (los pedidos históricos la referencian). */
     $stmt = $conn->prepare("SELECT tipo_prod FROM precios WHERE idproduc = :id");
     $stmt->execute([':id' => $id_pro]);
-    $existentes = $stmt->fetchAll(PDO::FETCH_COLUMN);
+    $existentes = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $tipoBD) {
+        $existentes[claveVariante($tipoBD)] = $tipoBD;
+    }
 
     $stmtUpd = $conn->prepare("UPDATE precios SET precio = :precio WHERE idproduc = :id AND tipo_prod = :tipo");
-    $stmtIns = $conn->prepare("INSERT INTO precios (idproduc, tipo_prod, precio) VALUES (:id, :tipo, :precio)");
+    /* Red de seguridad: si aun así la fila ya existe, se actualiza el
+       precio en vez de fallar con "Duplicate entry". */
+    $stmtIns = $conn->prepare("INSERT INTO precios (idproduc, tipo_prod, precio) VALUES (:id, :tipo, :precio)
+                               ON DUPLICATE KEY UPDATE precio = VALUES(precio)");
 
-    foreach ($variantes as $tipo => $precio) {
-        if (in_array($tipo, $existentes, true)) {
-            $stmtUpd->execute([':precio' => $precio, ':id' => $id_pro, ':tipo' => $tipo]);
+    foreach ($variantes as $clave => $v) {
+        if (isset($existentes[$clave])) {
+            $stmtUpd->execute([':precio' => $v['precio'], ':id' => $id_pro, ':tipo' => $existentes[$clave]]);
         } else {
-            $stmtIns->execute([':id' => $id_pro, ':tipo' => $tipo, ':precio' => $precio]);
+            $stmtIns->execute([':id' => $id_pro, ':tipo' => $v['tipo'], ':precio' => $v['precio']]);
         }
     }
 
     /* Variantes que el formulario omitió: NO se pueden borrar (regla del
        negocio: el trigger de la BD protege el histórico de ventas). Se
        conservan tal cual y se informa con claridad. */
-    $omitidas = array_diff($existentes, array_keys($variantes));
+    $omitidas = array_values(array_diff_key($existentes, $variantes));
 
     $conn->commit();
 

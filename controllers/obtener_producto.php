@@ -22,8 +22,8 @@ $query = "
         p.descript, 
         p.img, 
         p.tcomida,
-        GROUP_CONCAT(pr.tipo_prod) AS tipos_producto,
-        GROUP_CONCAT(pr.precio) AS precios
+        GROUP_CONCAT(pr.tipo_prod ORDER BY pr.idpre SEPARATOR '||') AS tipos_producto,
+        GROUP_CONCAT(pr.precio    ORDER BY pr.idpre SEPARATOR '||') AS precios
     FROM productos p 
     LEFT JOIN precios pr ON p.id_pro = pr.idproduc 
     WHERE p.id_pro = :id 
@@ -40,8 +40,12 @@ if ($stmt->execute()) {
         $preciosStr = isset($producto['precios']) ? $producto['precios'] : '';
 
         // Convertir las cadenas en arrays; si están vacías, se obtendrán arrays vacíos
-        $tipos = $tiposProductoStr !== '' ? explode(',', $tiposProductoStr) : [];
-        $precios = $preciosStr !== '' ? explode(',', $preciosStr) : [];
+        // Ambas listas van en el MISMO orden (ORDER BY idpre) y con un
+        // separador que no aparece en los nombres: así cada variante queda
+        // emparejada con SU precio (antes el orden no estaba garantizado
+        // y un precio podía mostrarse en la variante equivocada).
+        $tipos = $tiposProductoStr !== '' ? explode('||', $tiposProductoStr) : [];
+        $precios = $preciosStr !== '' ? explode('||', $preciosStr) : [];
 
         // Preparar un array que combine cada tipo con su precio (se usará el mínimo de ambos recuentos)
         $producto['tipos_precios'] = [];
